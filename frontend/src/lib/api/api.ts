@@ -776,7 +776,7 @@ export async function fetchHorses(): Promise<Horse[]> {
 }
 
 export async function setupRace(
-  numHorses: 3 | 5 | 7,
+  numHorses: 2 | 3 | 5 | 7,
   opts?: { mode?: 'random' | 'manual'; horse_ids?: number[] },
 ): Promise<HorseInField[]> {
   const body: Record<string, any> = { num_horses: numHorses };
@@ -1090,7 +1090,7 @@ export async function chelCommentary(field: HorseInField[]): Promise<{
 
 export async function chelDraftRace(args: {
   session_id:    number;
-  field_size:    3 | 5 | 7;
+  field_size:    2 | 3 | 5 | 7;
   mode:          'random' | 'manual';
   horse_ids?:    number[];
   distance?:     number;

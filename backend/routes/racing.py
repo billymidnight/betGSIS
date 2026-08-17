@@ -192,7 +192,7 @@ def list_horses():
 @racing_bp.route('/setup-race', methods=['POST'])
 def setup_race():
     """Build a Churchill Downs field. Body:
-        { num_horses: 3 | 5 | 7,
+        { num_horses: 2 | 3 | 5 | 7,
           mode?: 'random' | 'manual',          # defaults to 'random'
           horse_ids?: [int, int, ...] }         # required when mode='manual'
     Returns N horses with post_position 1..N.
@@ -200,8 +200,8 @@ def setup_race():
     try:
         data = request.json or {}
         num_horses = int(data.get('num_horses', 5))
-        if num_horses not in (3, 5, 7):
-            return jsonify({'success': False, 'error': 'num_horses must be 3, 5, or 7'}), 400
+        if num_horses not in (2, 3, 5, 7):
+            return jsonify({'success': False, 'error': 'num_horses must be 2, 3, 5, or 7'}), 400
         mode = (data.get('mode') or 'random').lower()
         if mode not in ('random', 'manual'):
             return jsonify({'success': False, 'error': 'mode must be random or manual'}), 400

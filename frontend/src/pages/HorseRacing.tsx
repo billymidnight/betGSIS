@@ -739,7 +739,7 @@ function SetupView({
   onHelp: () => void;
   horses: Horse[];
 }) {
-  const [count, setCount] = useState<3 | 5 | 7>(5);
+  const [count, setCount] = useState<2 | 3 | 5 | 7>(5);
   const [mode, setMode]   = useState<'random' | 'manual'>('random');
   const [selected, setSelected] = useState<number[]>([]);
   const [field, setField] = useState<HorseInField[]>([]);
@@ -793,11 +793,11 @@ function SetupView({
       <div className="hr-setup-controls">
         <div className="hr-count-toggle">
           <span className="hr-count-toggle-label">Field size</span>
-          {[3, 5, 7].map((n) => (
+          {[2, 3, 5, 7].map((n) => (
             <button
               key={n}
               className={`hr-count-pill ${count === n ? 'is-active' : ''}`}
-              onClick={() => { setCount(n as 3 | 5 | 7); setSelected([]); }}
+              onClick={() => { setCount(n as 2 | 3 | 5 | 7); setSelected([]); }}
               disabled={loading}
             >{n} horses</button>
           ))}
