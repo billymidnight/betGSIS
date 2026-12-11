@@ -36,7 +36,7 @@ interface Props {
   uiScale?: number;   // CSS zoom applied by the page; mouse coords must be divided by it
 }
 
-const ROW_H = 26;
+const ROW_H = 22;
 const CLIPS = [1, 2, 5, 10, 25, 50];
 const TAPE_W = 268;
 const POS_W = 290;

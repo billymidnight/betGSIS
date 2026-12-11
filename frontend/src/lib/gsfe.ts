@@ -125,9 +125,29 @@ function cleanError(e: any): Error {
   return new Error(msg);
 }
 
+const SESSION_MSG = 'Your login session expired — sign out and sign back in.';
+
+function isAuthError(error: any): boolean {
+  const code = String(error?.code ?? '');
+  const msg = String(error?.message ?? '').toLowerCase();
+  return code === '42501' || code === 'PGRST301' || code === 'PGRST302'
+    || msg.includes('jwt') || msg.includes('permission denied for function');
+}
+
 async function rpc<T>(fn: string, args: Record<string, any> = {}): Promise<T> {
-  const { data, error } = await supabase.rpc(fn, args);
-  if (error) throw cleanError(error);
+  // GSFE RPCs are granted to `authenticated` only: without a live Supabase
+  // session the call goes out as anon and PostgREST answers 401.
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error(SESSION_MSG);
+
+  let { data, error } = await supabase.rpc(fn, args);
+  if (error && isAuthError(error)) {
+    // One retry after forcing a token refresh.
+    const { data: r, error: rErr } = await supabase.auth.refreshSession();
+    if (rErr || !r?.session) throw new Error(SESSION_MSG);
+    ({ data, error } = await supabase.rpc(fn, args));
+  }
+  if (error) throw isAuthError(error) ? new Error(SESSION_MSG) : cleanError(error);
   return data as T;
 }
 

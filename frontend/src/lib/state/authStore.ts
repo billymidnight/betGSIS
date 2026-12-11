@@ -105,6 +105,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           const refreshed = (refreshRes as any)?.data?.session;
           if (refreshed) {
             session = refreshed;
+          } else if ((refreshRes as any)?.error) {
+            // Refresh token rejected (revoked / reused / expired). supabase-js has
+            // already cleared its stored session, so the old access token is dead
+            // for direct Supabase calls. Treat as signed out instead of pretending.
+            const again = await supabase.auth.getSession();
+            session = (again as any)?.data?.session ?? null;
+            if (!session) {
+              try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* ignore */ }
+            }
           }
         } catch (e) {
           if (import.meta.env.DEV) console.warn('Token refresh failed — using existing session', e);
