@@ -6,6 +6,7 @@ import {
   fetchGsPokerLeaderboard,
   fetchTradingLeaderboard,
   fetchSpecialsLeaderboard,
+  fetchFuturesLeaderboard,
   LeaderboardStats,
   LeaderboardPlayer,
 } from '../lib/api/api';
@@ -252,6 +253,7 @@ export default function Leaderboard() {
   const [gsPoker, setGsPoker] = useState<LeaderboardPlayer[]>([]);
   const [trading, setTrading] = useState<LeaderboardPlayer[]>([]);
   const [specials, setSpecials] = useState<LeaderboardPlayer[]>([]);
+  const [futures, setFutures] = useState<LeaderboardPlayer[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -276,6 +278,7 @@ export default function Leaderboard() {
     setGsPoker([]);
     setTrading([]);
     setSpecials([]);
+    setFutures([]);
   };
 
   useEffect(() => {
@@ -289,14 +292,16 @@ export default function Leaderboard() {
       fetchGsPokerLeaderboard(key),
       fetchTradingLeaderboard(key),
       fetchSpecialsLeaderboard(key),
+      fetchFuturesLeaderboard(key),
     ])
-      .then(([s, p, g, t, sp]) => {
+      .then(([s, p, g, t, sp, fu]) => {
         if (cancelled) return;
         setStats(s);
         setPoker(p);
         setGsPoker(g);
         setTrading(t);
         setSpecials(sp);
+        setFutures(fu);
       })
       .catch(() => {
         if (cancelled) return;
@@ -397,6 +402,12 @@ export default function Leaderboard() {
         title="Specials"
         subtitle={`market = "Specials"`}
         players={specials}
+        columns={singlePnlCols}
+      />
+      <LeaderboardTable
+        title="GSFE Futures"
+        subtitle={`market = "Futures"`}
+        players={futures}
         columns={singlePnlCols}
       />
     </div>

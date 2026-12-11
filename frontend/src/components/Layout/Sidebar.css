@@ -67,3 +67,17 @@
   0%, 100% { transform: translateY(0); }
   50%      { transform: translateY(-3px); }
 }
+
+/* GSFE — Good Shepherd Futures Exchange (new) */
+.sidebar nav a.sidebar-gsfe-link { display: flex; align-items: center; gap: 7px; }
+.sidebar-gsfe-logo { display: inline-flex; border-radius: 4px; overflow: hidden; font: 800 10px 'JetBrains Mono', monospace; letter-spacing: 0.5px; flex-shrink: 0; }
+.sidebar-gsfe-logo b { padding: 2px 4px; color: #fff; }
+.sidebar-gsfe-logo b:first-child { background: #1452d1; }
+.sidebar-gsfe-logo b:last-child { background: #c81c31; }
+.sidebar-gsfe-text { white-space: nowrap; }
+.sidebar-new-badge {
+  font: 800 9px 'JetBrains Mono', monospace; letter-spacing: 0.8px; color: #111; background: #ffd666;
+  padding: 2px 5px; border-radius: 3px; box-shadow: 0 0 10px rgba(255, 214, 102, 0.6);
+  animation: sidebar-new-pulse 1.8s ease-in-out infinite;
+}
+@keyframes sidebar-new-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }

@@ -33,6 +33,7 @@ import ExchangePortfolio from './pages/ExchangePortfolio'
 import Parimutuel from './pages/Parimutuel'
 import GSPoker from './pages/GSPoker'
 import MelBrooks from './pages/MelBrooks'
+import GSFE from './pages/GSFE'
 import ChessTemplate from './pages/templates/Chess'
 import ZetamacTemplate from './pages/templates/Zetamac'
 import MonopolyTemplate from './pages/templates/Monopoly'
@@ -282,6 +283,17 @@ export default function App() {
                 <ExchangePortfolio />
               </AppShell>
             </BookRoute>
+          }
+        />
+
+        <Route
+          path="/gsfe"
+          element={
+            <ProtectedRoute>
+              <AppShell>
+                <GSFE />
+              </AppShell>
+            </ProtectedRoute>
           }
         />
 

@@ -1286,6 +1286,11 @@ export async function fetchSpecialsLeaderboard(key: string): Promise<Leaderboard
   return r.data?.players || [];
 }
 
+export async function fetchFuturesLeaderboard(key: string): Promise<LeaderboardPlayer[]> {
+  const r = await api.get('/leaderboard/futures', { headers: _leaderboardHeaders(key) });
+  return r.data?.players || [];
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // Dammox Birthday Tribute API
 // ═══════════════════════════════════════════════════════════════════

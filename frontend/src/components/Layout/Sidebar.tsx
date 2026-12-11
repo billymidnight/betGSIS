@@ -27,6 +27,11 @@ export default function Sidebar() {
         <div className="sidebar-section-title">Exchanges</div>
         <Link to="/exchange">GSIS Bet Exchange</Link>
         <Link to="/parimutuel">Parimutuel</Link>
+        <Link to="/gsfe" className="sidebar-gsfe-link" title="Good Shepherd Futures Exchange">
+          <span className="sidebar-gsfe-logo"><b>GS</b><b>FE</b></span>
+          <span className="sidebar-gsfe-text">Futures Exchange</span>
+          <span className="sidebar-new-badge">NEW</span>
+        </Link>
         <div style={{height:12}} />
         <div className="sidebar-section-title">Games</div>
         <Link to="/gs-poker">GS Poker</Link>

@@ -254,3 +254,17 @@ def get_specials_leaderboard():
         return jsonify({'success': True, 'players': _leaderboard_for_market(['Specials'])}), 200
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@leaderboard_bp.route('/futures', methods=['GET', 'OPTIONS'])
+def get_futures_leaderboard():
+    """GSFE — Good Shepherd Futures Exchange settled contracts."""
+    if request.method == 'OPTIONS':
+        return ('', 200)
+    reject = _require_key(request)
+    if reject:
+        return reject
+    try:
+        return jsonify({'success': True, 'players': _leaderboard_for_market(['Futures'])}), 200
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
