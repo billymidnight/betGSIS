@@ -6,7 +6,7 @@ import supabase from '../lib/supabaseClient';
 import { useAuthStore } from '../lib/state/authStore';
 import {
   BookPosition, BookSnapshot, GsfeContract, MyPositionRow, Trader,
-  fmtMoney, fmtPx, gsfeBook, gsfeCreateContract, gsfeDeleteContract, gsfeListContracts, gsfeMyPositions,
+  PREDICTION_SPEC, fmtMoney, fmtPx, gsfeBook, gsfeCreateContract, gsfeDeleteContract, gsfeListContracts, gsfeMyPositions,
   gsfeSetStatus, gsfeSettle, gsfeTraders, ladderMeta, normContract, pnlDollars,
 } from '../lib/gsfe';
 import OrderBookPanel, { Avatar, BookieAction, FlashKind, PanelLayout } from '../components/GSFE/OrderBookPanel';
@@ -552,8 +552,20 @@ function CreateContractModal({ onClose, onCreated }: { onClose: () => void; onCr
   const [max, setMax] = useState('40');
   const [tick, setTick] = useState('1');
   const [tickValue, setTickValue] = useState('1');
+  const [prediction, setPrediction] = useState(false);
+  const [savedSpec, setSavedSpec] = useState<[string, string, string, string] | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  // ON fills and locks the 0–100 cents ladder; OFF restores what was typed before.
+  const togglePrediction = () => {
+    const on = !prediction;
+    if (on) setSavedSpec([min, max, tick, tickValue]);
+    const s = PREDICTION_SPEC;
+    const next = on ? [s.min, s.max, s.tick, s.tickValue].map(String) : savedSpec;
+    if (next) { setMin(next[0]); setMax(next[1]); setTick(next[2]); setTickValue(next[3]); }
+    setPrediction(on);
+  };
 
   const nMin = Number(min), nMax = Number(max), nTick = Number(tick), nTv = Number(tickValue);
   const valid = isFinite(nMin) && isFinite(nMax) && nTick > 0 && nTv > 0 && nMax > nMin;
@@ -586,6 +598,11 @@ function CreateContractModal({ onClose, onCreated }: { onClose: () => void; onCr
       <div className="gsfe-modal wide" onMouseDown={(e) => e.stopPropagation()}>
         <div className="gsfe-modal-title">List a new contract</div>
         <div className="gsfe-form">
+          <button type="button" role="switch" aria-checked={prediction} className={`gsfe-switch span2 ${prediction ? 'on' : ''}`} onClick={togglePrediction}>
+            <i />
+            <b>PREDICTION MARKET</b>
+            <em>{prediction ? '0–100¢ · pays $1.00 per lot if YES' : 'Yes/no event, priced 0–100¢, viewable as odds'}</em>
+          </button>
           <label className="span2">
             <span>Contract name</span>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Naresh Zetamac 120 Sec" autoFocus />
@@ -596,22 +613,27 @@ function CreateContractModal({ onClose, onCreated }: { onClose: () => void; onCr
           </label>
           <label>
             <span>Tick value ($ per tick per lot)</span>
-            <input className="mono" type="number" step="0.01" value={tickValue} onChange={(e) => setTickValue(e.target.value)} />
+            <input className="mono" type="number" step="0.01" disabled={prediction} value={tickValue} onChange={(e) => setTickValue(e.target.value)} />
           </label>
           <label>
             <span>Ladder min</span>
-            <input className="mono" type="number" value={min} onChange={(e) => setMin(e.target.value)} />
+            <input className="mono" type="number" step="any" disabled={prediction} value={min} onChange={(e) => setMin(e.target.value)} />
           </label>
           <label>
             <span>Ladder max</span>
-            <input className="mono" type="number" value={max} onChange={(e) => setMax(e.target.value)} />
+            <input className="mono" type="number" step="any" disabled={prediction} value={max} onChange={(e) => setMax(e.target.value)} />
           </label>
           <label>
-            <span>Tick size (increment)</span>
-            <input className="mono" type="number" step="any" value={tick} onChange={(e) => setTick(e.target.value)} />
+            <span>Tick size (increment, e.g. 0.10)</span>
+            <input className="mono" type="number" step="any" disabled={prediction} value={tick} onChange={(e) => setTick(e.target.value)} />
           </label>
           <div className="gsfe-form-preview">
-            {meta && mid !== null ? (
+            {prediction ? (
+              <>
+                <div>Settle at <b>100</b> for YES, <b>0</b> for NO</div>
+                <div>1 lot bought at 60¢ (-150 / 1.67): YES = <b className="pos">+$0.40</b>, NO = <b>-$0.60</b></div>
+              </>
+            ) : meta && mid !== null ? (
               <>
                 <div><b>{meta.rungs}</b> ladder rungs · opens centred on <b>{mid}</b></div>
                 <div>1 lot long at {mid} settling {Number((mid + 3 * nTick).toFixed(meta.dec))} = <b className="pos">+${(3 * nTv).toFixed(2)}</b></div>

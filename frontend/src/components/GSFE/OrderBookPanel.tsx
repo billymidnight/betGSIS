@@ -2,8 +2,8 @@
 // time & sales, bottom BID @ ASK strip, bookie controls, drag + resize.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  TapeFill, BookOrder, BookPosition, BookSnapshot, GsfeContract, MyPositionRow, OrderType, PlaceResult, Side, Trader,
-  fmtMoney, fmtPx, fmtTime, gsfeBook, gsfeCancel, gsfePlaceOrder, gsfeReduceOrder, hueFor, idxToPrice, ladderMeta, priceToIdx,
+  TapeFill, BookOrder, BookPosition, BookSnapshot, GsfeContract, MyPositionRow, OrderType, PlaceResult, PxView, Side, Trader,
+  fmtMoney, fmtPrediction, fmtPx, fmtTime, fmtUsdShort, isPrediction, gsfeBook, gsfeCancel, gsfePlaceOrder, gsfeReduceOrder, hueFor, idxToPrice, ladderMeta, predictionStake, priceToIdx,
 } from '../../lib/gsfe';
 import { soundAggress, soundRestingHit } from '../../lib/gsfeSounds';
 
@@ -12,8 +12,12 @@ export interface PanelLayout {
   h: number;
   collapsed: boolean;
   ts: boolean;      // linked time & sales attached
-  pos?: boolean;    // bookie: attached all-positions panel
+  pos?: boolean;    // attached all-positions panel
+  posUsd?: boolean;  // prediction positions: $ at stake column, default on
+  posOdds?: boolean; // prediction positions: American odds column, default on
   tsMine?: boolean; // T&S filter: only trades I was in
+  usd?: boolean;    // prediction markets: B_LIQ / A_LIQ dollar columns, default on
+  pxView?: PxView;  // prediction markets: cents / American / decimal odds
   zoom: number;     // px per lot in the Resting column
 }
 
@@ -37,9 +41,12 @@ interface Props {
 }
 
 const ROW_H = 22;
+const PX_VIEWS: [PxView, string][] = [['cents', '¢'], ['american', 'AMERICAN'], ['decimal', 'DECIMAL']];
 const CLIPS = [1, 2, 5, 10, 25, 50];
 const TAPE_W = 268;
 const POS_W = 290;
+const POS_USD_W = 62;
+const POS_ODDS_W = 58;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 const STATUS_LABEL: Record<string, string> = {
@@ -155,7 +162,23 @@ function OrderBookPanel(props: Props) {
   // Freshest contract row (realtime row vs snapshot row, whichever is newer).
   const c: GsfeContract = snap && snap.contract && snap.contract.seq > contract.seq ? snap.contract : contract;
   const { rungs, dec } = useMemo(() => ladderMeta(c), [c.min_price, c.max_price, c.tick_size]);
-  const fmtP = useCallback((p: number) => p.toFixed(dec), [dec]);
+  const prediction = isPrediction(c);
+  const pxView: PxView = layout.pxView ?? 'cents';
+  const showUsd = prediction && layout.usd !== false;
+  // Dollars resting at a level: qty x cents.
+  const liq = (qty: number | undefined, price: number) => (qty ? fmtUsdShort((qty * price) / 100) : '');
+  // What whoever trades against this size puts up, and what they stand to win.
+  const sizeTip = (qty: number | undefined, price: number, taker: Side) => {
+    if (!prediction || !qty) return undefined;
+    const yes = (qty * price) / 100;
+    const no = (qty * (100 - price)) / 100;
+    const [risk, win] = taker === 'B' ? [yes, no] : [no, yes];
+    return `${taker === 'B' ? 'Buy' : 'Sell'} all ${qty}: risk $${risk.toFixed(2)} to win $${win.toFixed(2)}`;
+  };
+  // Display only: orders are always sent as ladder prices, whatever the view.
+  const fmtP = useCallback((p: number) => (prediction ? fmtPrediction(p, pxView, dec) : p.toFixed(dec)), [prediction, pxView, dec]);
+  // Averages can sit between ticks, so they get two extra decimals.
+  const fmtAvg = (p: number) => (prediction ? fmtPrediction(p, pxView, dec + 2) : String(Number(p.toFixed(dec + 2))));
 
   // ── aggregate the book into price levels ──
   const book = useMemo(() => {
@@ -263,7 +286,7 @@ function OrderBookPanel(props: Props) {
     if (r.filled > 0) {
       const fills = r.fills || [];
       const avg = fills.reduce((s, f) => s + Number(f.price) * Number(f.qty), 0) / r.filled;
-      const pxTxt = fills.length > 1 ? `avg ${Number(avg.toFixed(dec + 2))}` : fmtP(Number(fills[0]?.price ?? avg));
+      const pxTxt = fills.length > 1 ? `avg ${fmtAvg(avg)}` : fmtP(Number(fills[0]?.price ?? avg));
       parts.push(`${verb} ${r.filled} @ ${pxTxt}`);
     }
     if (r.resting > 0 && price !== null) parts.push(`${side === 'B' ? 'BID' : 'OFFER'} ${r.resting} @ ${fmtP(price)} working`);
@@ -387,14 +410,28 @@ function OrderBookPanel(props: Props) {
     };
   }, [ctx]);
 
+  const posUsd = prediction && layout.posUsd !== false;
+  const posOdds = prediction && layout.posOdds !== false;
+  const posW = POS_W + (posUsd ? POS_USD_W : 0) + (posOdds ? POS_ODDS_W : 0);
+  const posCols = { gridTemplateColumns: `1fr 44px 58px${posUsd ? ' 56px' : ''}${posOdds ? ' 52px' : ''} 48px` };
   const togglePositions = () => {
     const on = !layout.pos;
-    onLayout(id, { pos: on, w: on ? layout.w + POS_W : Math.max(380, layout.w - POS_W) });
+    onLayout(id, { pos: on, w: on ? layout.w + posW : Math.max(380, layout.w - posW) });
+  };
+  // Grow / shrink the whole panel with the column so the ladder keeps its width.
+  const togglePosCol = (key: 'posUsd' | 'posOdds') => {
+    const on = key === 'posUsd' ? posUsd : posOdds;
+    const dw = key === 'posUsd' ? POS_USD_W : POS_ODDS_W;
+    onLayout(id, { [key]: !on, w: on ? Math.max(380, layout.w - dw) : layout.w + dw });
   };
 
-  // Bookie view: everyone who has traded this market, biggest exposure first.
+  // Everyone who has sent an order here (0 if they never traded), biggest exposure first.
   const allPositions = useMemo(() => {
-    const rows = [...(snap?.positions || [])].sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || (b.bot + b.sld) - (a.bot + a.sld));
+    const traded = snap?.positions || [];
+    const have = new Set(traded.map((p) => p.u));
+    const idle: BookPosition[] = (snap?.participants || []).filter((u) => !have.has(u))
+      .map((u) => ({ u, net: 0, avg: null, rpnl: 0, bot: 0, sld: 0, dpnl: null, tpnl: null }));
+    const rows = [...traded, ...idle].sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || (b.bot + b.sld) - (a.bot + a.sld));
     const longs = rows.reduce((t, p) => t + Math.max(0, p.net), 0);
     const shorts = rows.reduce((t, p) => t + Math.max(0, -p.net), 0);
     return { rows, longs, shorts };
@@ -513,9 +550,7 @@ function OrderBookPanel(props: Props) {
           {pending > 0 && <span className="gx-pending" title="Orders in flight">⚡{pending}</span>}
           {latency !== null && !layout.collapsed && <span className="gx-lat" title="Last book round-trip">{latency}ms</span>}
           <button className={`gx-icon ${showInfo ? 'on' : ''}`} title="Contract specs" onClick={() => setShowInfo((v) => !v)}>i</button>
-          {isBookie && (
-            <button className={`gx-icon gx-icon-bk ${layout.pos ? 'on' : ''}`} title="Bookie: every trader's net position" onClick={togglePositions}>POS</button>
-          )}
+          <button className={`gx-icon gx-icon-bk ${layout.pos ? 'on' : ''}`} title="Every trader's net position" onClick={togglePositions}>POS</button>
           <button className={`gx-icon ${layout.ts ? 'on' : ''}`} title="Linked time & sales" onClick={toggleTape}>T&amp;S</button>
           <button className="gx-icon" title={layout.collapsed ? 'Expand' : 'Collapse'} onClick={() => onLayout(id, { collapsed: !layout.collapsed })}>
             {layout.collapsed ? '▸' : '▾'}
@@ -529,7 +564,7 @@ function OrderBookPanel(props: Props) {
           <div className="gx-info-name">{c.name}</div>
           {c.description && <div className="gx-info-desc">{c.description}</div>}
           <div className="gx-info-grid">
-            <span>Ladder</span><b>{fmtP(c.min_price)} → {fmtP(c.max_price)}</b>
+            <span>Ladder</span><b>{c.min_price.toFixed(dec)} → {c.max_price.toFixed(dec)}</b>
             <span>Tick size</span><b>{c.tick_size}</b>
             <span>Tick value</span><b>${c.tick_value} / tick / lot</b>
             <span>Rungs</span><b>{rungs}</b>
@@ -617,7 +652,7 @@ function OrderBookPanel(props: Props) {
                 <div className="gx-avg-k">Avg Entry</div>
                 <div className="gx-avg-v">
                   {myPos && myPos.net !== 0 && myPos.avg !== null
-                    ? <>{Number(myPos.avg.toFixed(dec + 2))}<em>{myPos.net > 0 ? ' L' : ' S'}{Math.abs(myPos.net)}</em></>
+                    ? <>{fmtAvg(myPos.avg)}<em>{myPos.net > 0 ? ' L' : ' S'}{Math.abs(myPos.net)}</em></>
                     : '—'}
                 </div>
               </div>
@@ -628,9 +663,25 @@ function OrderBookPanel(props: Props) {
             </div>
 
             {/* ── ladder ── */}
-            <div className={`gx-ladder-wrap ${mode === 'MKT' ? 'mkt-mode' : ''} ${canTrade ? '' : 'locked'}`}>
+            <div className={`gx-ladder-wrap ${mode === 'MKT' ? 'mkt-mode' : ''} ${canTrade ? '' : 'locked'} ${showUsd ? 'usd' : ''}`}>
+              {prediction && (
+                <div className="gx-pxview">
+                  <span title="Pays $1.00 per lot if it settles at 100, $0 at 0. Odds shown are for buying YES.">PREDICTION</span>
+                  <span className="gx-tape-filter">
+                    <button className={showUsd ? 'on' : ''} title="Show the B_LIQ and A_LIQ columns: dollars (qty × price) resting at each level" onClick={() => onLayout(id, { usd: !showUsd })}>$ LIQ</button>
+                  </span>
+                  <span className="gx-tape-filter">
+                    {PX_VIEWS.map(([v, label]) => (
+                      <button key={v} className={pxView === v ? 'on' : ''} onClick={() => onLayout(id, { pxView: v })}>{label}</button>
+                    ))}
+                  </span>
+                </div>
+              )}
               <div className="gx-lhead">
-                <span>Wrk</span><span>Bids</span><span>Price</span><span>Asks</span>
+                <span>Wrk</span>
+                {showUsd && <span title="Dollars resting on the bid: qty × price">B_LIQ</span>}
+                <span>Bids</span><span>Price</span><span>Asks</span>
+                {showUsd && <span title="Dollars resting on the ask: qty × price">A_LIQ</span>}
                 <span className="gx-lhead-rest">Resting <em>ctrl+scroll zoom</em></span>
               </div>
               <div
@@ -660,20 +711,25 @@ function OrderBookPanel(props: Props) {
                       >
                         {L?.my ? <span className={`gx-wrk-box ${L.mySide === 'B' ? 'b' : 's'}`}>{L.my}</span> : null}
                       </div>
+                      {showUsd && <div className="gx-c gx-liq b" title={sizeTip(L?.bid, price, 'S')}>{liq(L?.bid, price)}</div>}
                       <div
                         className={`gx-c gx-bid ${L?.bid ? 'on' : ''}`}
+                        title={sizeTip(L?.bid, price, 'S')}
                         onClick={() => send('B', 'L', i)}
                         onContextMenu={(e) => { e.preventDefault(); send('B', 'R', i); }}
                       >{L?.bid || ''}</div>
                       <div
                         className="gx-c gx-px"
+                        title={prediction ? PX_VIEWS.map(([v]) => fmtPrediction(price, v, dec)).join('  ·  ') : undefined}
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setCtx({ x: e.clientX / z, y: e.clientY / z }); }}
                       >{fmtP(price)}</div>
                       <div
                         className={`gx-c gx-ask ${L?.ask ? 'on' : ''}`}
+                        title={sizeTip(L?.ask, price, 'B')}
                         onClick={() => send('S', 'L', i)}
                         onContextMenu={(e) => { e.preventDefault(); send('S', 'R', i); }}
                       >{L?.ask || ''}</div>
+                      {showUsd && <div className="gx-c gx-liq a" title={sizeTip(L?.ask, price, 'B')}>{liq(L?.ask, price)}</div>}
                       <div className="gx-c gx-rest">
                         {L?.q.map((o) => (
                           <span
@@ -713,24 +769,40 @@ function OrderBookPanel(props: Props) {
               {loadErr && <div className="gx-err">⚠ {loadErr}</div>}
             </div>
 
-            {/* ── bookie: all positions (attached) ── */}
-            {isBookie && layout.pos && (
-              <div className="gx-tape gx-allpos" style={{ width: POS_W }}>
+            {/* ── everyone's positions (attached) ── */}
+            {layout.pos && (
+              <div className="gx-tape gx-allpos" style={{ width: posW }}>
                 <div className="gx-tape-head">
                   <span>POSITIONS · {allPositions.rows.length} traders</span>
+                  {prediction && (
+                    <span className="gx-tape-filter">
+                      <button className={posUsd ? 'on' : ''} title="Show dollars at stake" onClick={() => togglePosCol('posUsd')}>$</button>
+                      <button className={posOdds ? 'on' : ''} title="Show average price as American odds" onClick={() => togglePosCol('posOdds')}>ODDS</button>
+                    </span>
+                  )}
                   <button className="gx-icon sm" onClick={togglePositions} title="Detach">✕</button>
                 </div>
-                <div className="gx-ap-cols"><span>Trader</span><span>Net</span><span>Avg</span><span>Traded</span></div>
+                <div className="gx-ap-cols" style={posCols}>
+                  <span>Trader</span><span>Net</span><span>Avg</span>
+                  {posUsd && <span title="Most they can lose: YES risks the price, NO risks 100 − price">$ Stake</span>}
+                  {posOdds && <span title="Odds of the bet they hold. Shorts show the NO side">Odds</span>}
+                  <span>Traded</span>
+                </div>
                 <div className="gx-tape-body">
-                  {allPositions.rows.length === 0 && <div className="gx-tape-empty">Nobody has traded yet</div>}
-                  {allPositions.rows.map((p) => (
-                    <div key={p.u} className={`gx-ap-row ${p.u === meId ? 'me' : ''} ${p.net === 0 ? 'flat' : ''}`}>
+                  {allPositions.rows.length === 0 && <div className="gx-tape-empty">Nobody has placed an order yet</div>}
+                  {allPositions.rows.map((p) => {
+                    const st = prediction && p.net !== 0 && p.avg !== null ? predictionStake(p.net, p.avg) : null;
+                    return (
+                    <div key={p.u} style={posCols} className={`gx-ap-row ${p.u === meId ? 'me' : ''} ${p.net === 0 ? 'flat' : ''}`}>
                       <span className="gx-ap-who"><Avatar uid={p.u} traders={traders} size={16} />{traders[p.u]?.screenname || p.u.slice(0, 8)}</span>
                       <span className="gx-ap-net">{p.net > 0 ? `+${p.net}` : p.net}</span>
-                      <span className="gx-ap-avg">{p.net !== 0 && p.avg !== null ? Number(p.avg.toFixed(dec + 2)) : '—'}</span>
+                      <span className="gx-ap-avg">{p.net === 0 || p.avg === null ? '—' : prediction ? fmtPrediction(p.avg, 'cents', dec + 2) : fmtAvg(p.avg)}</span>
+                      {posUsd && <span className="gx-ap-avg">{st ? fmtUsdShort(st.usd) : '$0'}</span>}
+                      {posOdds && <span className="gx-ap-avg">{st ? st.odds : '—'}</span>}
                       <span className="gx-ap-vol">{(p.bot + p.sld).toLocaleString()}</span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="gx-ap-foot">
                   <span>Open interest <b>{allPositions.longs}</b></span>
@@ -777,7 +849,7 @@ function OrderBookPanel(props: Props) {
                             ))}
                             {resters.length > 3 && <span className="gx-stack-more">+{resters.length - 3}</span>}
                           </span>
-                          <span className="gx-tape-p" title={g.lo !== g.hi ? `swept ${fmtP(g.lo)}–${fmtP(g.hi)} · VWAP ${Number(vwap.toFixed(dec + 2))}` : undefined}>
+                          <span className="gx-tape-p" title={g.lo !== g.hi ? `swept ${fmtP(g.lo)}–${fmtP(g.hi)} · VWAP ${fmtAvg(vwap)}` : undefined}>
                             {g.lo === g.hi ? fmtP(g.lo) : <>{fmtP(g.s === 'B' ? g.hi : g.lo)}<i>*</i></>}
                           </span>
                           <span className="gx-tape-q">{g.q}{multi && <i className="gx-caret">{open ? '▾' : '▸'}</i>}</span>

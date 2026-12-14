@@ -68,6 +68,7 @@ export interface BookSnapshot {
   orders: BookOrder[];
   fills: TapeFill[];
   positions: BookPosition[];
+  participants: string[];   // everyone who ever sent an order, traded or not
   server_time: string;
 }
 
@@ -199,6 +200,8 @@ export async function gsfeBook(contractId: number): Promise<BookSnapshot> {
       dpnl: nOrNull(p.dpnl),
       tpnl: nOrNull(p.tpnl),
     })),
+    // Older SQL has no participants list: fall back to whoever is resting now.
+    participants: raw.participants || Array.from(new Set((raw.orders || []).map((o: any) => String(o.u)))),
     server_time: raw.server_time,
   };
 }
@@ -261,10 +264,51 @@ export function decimalsOf(x: number): number {
   return i < 0 ? 0 : s.length - i - 1;
 }
 
+// Decimals to show prices with. Fractional ticks show at least 2 places so a
+// 0.10 tick reads as cents (2.30, not 2.3).
+export function priceDecimals(c: Pick<GsfeContract, 'min_price' | 'max_price' | 'tick_size'>): number {
+  const d = Math.max(decimalsOf(c.tick_size), decimalsOf(c.min_price), decimalsOf(c.max_price));
+  return d > 0 ? Math.max(2, d) : 0;
+}
+
 export function ladderMeta(c: Pick<GsfeContract, 'min_price' | 'max_price' | 'tick_size'>) {
   const rungs = Math.round((c.max_price - c.min_price) / c.tick_size) + 1;
-  const dec = Math.max(decimalsOf(c.tick_size), decimalsOf(c.min_price));
-  return { rungs, dec };
+  return { rungs, dec: priceDecimals(c) };
+}
+
+// ── prediction markets ──────────────────────────────────────────────────────
+// No DB flag: a prediction market IS a 0–100 ladder where every point is worth
+// one cent, so a lot pays $1.00 at 100 (YES) and $0 at 0 (NO).
+export const PREDICTION_SPEC = { min: 0, max: 100, tick: 1, tickValue: 0.01 };
+
+export function isPrediction(c: Pick<GsfeContract, 'min_price' | 'max_price' | 'tick_size' | 'tick_value'>): boolean {
+  return c.min_price === PREDICTION_SPEC.min && c.max_price === PREDICTION_SPEC.max
+    && c.tick_size === PREDICTION_SPEC.tick && c.tick_value === PREDICTION_SPEC.tickValue;
+}
+
+export type PxView = 'cents' | 'american' | 'decimal';
+
+// Odds are for the BUYER (YES) at price p cents. 0 and 100 have no finite
+// odds / no payout, so they stay in cents.
+export function fmtPrediction(p: number, view: PxView, maxDec = 0): string {
+  if (view === 'cents' || p <= 0 || p >= 100) return `${Number(p.toFixed(maxDec))}¢`;
+  if (view === 'decimal') return (100 / p).toFixed(2);
+  return p > 50 ? `-${Math.round((100 * p) / (100 - p))}` : `+${Math.round((100 * (100 - p)) / p)}`;
+}
+
+// What an open prediction position has at stake, and the odds it was struck at.
+// A short is a NO bet: it risks (100 - avg) per lot, at the NO side's odds.
+export function predictionStake(net: number, avg: number): { usd: number; odds: string } {
+  const own = net > 0 ? avg : 100 - avg;
+  return { usd: (Math.abs(net) * own) / 100, odds: fmtPrediction(own, 'american') };
+}
+
+// Compact dollars for a ladder cell: $0.60, $12.50, $240, $12.5k
+export function fmtUsdShort(v: number): string {
+  if (v >= 9999.5) return `$${Number((v / 1000).toFixed(1))}k`;
+  if (v >= 99.995) return `$${Math.round(v)}`;
+  const t = v.toFixed(2);
+  return `$${t.endsWith('.00') ? t.slice(0, -3) : t}`;
 }
 
 export const priceToIdx = (c: Pick<GsfeContract, 'min_price' | 'tick_size'>, p: number) =>

@@ -650,7 +650,7 @@ body.gsfe-trade-mode-on { overflow: hidden; }
 .gsfe-sound-btn.on { border-color: rgba(0, 228, 138, 0.45); }
 .gsfe-sound-btn:hover { border-color: var(--gx-blue); }
 
-/* ── bookie all-positions panel ── */
+/* ── all-positions panel ── */
 .gx-icon-bk { color: var(--gx-gold); border-color: rgba(245, 200, 75, 0.4); }
 .gx-icon-bk.on { background: #3a2f10; color: var(--gx-gold); border-color: var(--gx-gold); }
 .gx-allpos .gx-tape-head { color: var(--gx-gold); }
@@ -711,3 +711,27 @@ body.gsfe-page .main.container { max-width: none; }
 .gsfe-size button.on { color: var(--gx-green); }
 
 .gsfe-between { margin-top: 4px; color: var(--gx-gold); font-size: 11px; }
+
+/* ── prediction markets: create switch + odds view toggle ── */
+.gsfe-switch {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer; text-align: left;
+  background: #0a0e13; border: 1px solid var(--gx-line-2); border-radius: 8px; color: var(--gx-dim);
+}
+.gsfe-switch i { position: relative; flex-shrink: 0; width: 36px; height: 20px; border-radius: 10px; background: #263042; transition: background 120ms; }
+.gsfe-switch i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 120ms; }
+.gsfe-switch b { font-size: 12px; letter-spacing: 1px; }
+.gsfe-switch em { margin-left: auto; font-style: normal; font-size: 11px; }
+.gsfe-switch.on { border-color: var(--gx-blue); color: #fff; }
+.gsfe-switch.on i { background: var(--gx-blue); }
+.gsfe-switch.on i::after { transform: translateX(16px); }
+.gsfe-form input:disabled { opacity: 0.55; cursor: not-allowed; }
+.gx-pxview {
+  display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; flex-shrink: 0;
+  font: 800 9.5px var(--gx-mono); letter-spacing: 1px; color: var(--gx-dim);
+  background: #0a0e13; border-bottom: 1px solid var(--gx-line);
+}
+.gx-pxview .gx-tape-filter + .gx-tape-filter { margin-left: 0; margin-right: 0; }
+.gx-ladder-wrap.usd .gx-lhead, .gx-ladder-wrap.usd .gx-row { grid-template-columns: 40px 54px 54px 62px 54px 54px minmax(40px, 1fr); }
+.gx-liq { font-size: 11px; font-weight: 600; background: #0a0e13; cursor: default; }
+.gx-liq.b { color: #7fb0ff; }
+.gx-liq.a { color: #ff8796; }

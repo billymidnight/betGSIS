@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookPosition, MyFill, PnlHistoryRow, Trader,
-  decimalsOf, fmtMoney, fmtPx, fmtTime, gsfeBook, gsfeMyFills, gsfePnlHistory, pnlDollars,
+  fmtMoney, priceDecimals, fmtPx, fmtTime, gsfeBook, gsfeMyFills, gsfePnlHistory, pnlDollars,
 } from '../../lib/gsfe';
 import { Avatar } from './OrderBookPanel';
 
@@ -99,7 +99,7 @@ export default function PnlHistory({ traders, meId, refreshKey }: Props) {
 function HistoryItem({ r, traders, meId, open, onToggle }: {
   r: PnlHistoryRow; traders: Record<string, Trader>; meId: string; open: boolean; onToggle: () => void;
 }) {
-  const dec = Math.max(decimalsOf(r.tick_size), decimalsOf(r.min_price));
+  const dec = priceDecimals(r);
   const px = (p: number) => p.toFixed(dec);
   const avgTxt = (a: number | null) => (a === null ? '—' : String(Number(a.toFixed(dec + 2))));
 
@@ -127,7 +127,7 @@ function HistoryDetail({ r, traders, meId, px, avgTxt }: {
   r: PnlHistoryRow; traders: Record<string, Trader>; meId: string;
   px: (p: number) => string; avgTxt: (a: number | null) => string;
 }) {
-  const dec = Math.max(decimalsOf(r.tick_size), decimalsOf(r.min_price));
+  const dec = priceDecimals(r);
   const [fills, setFills] = useState<MyFill[] | null>(null);
   const [sheet, setSheet] = useState<BookPosition[] | null>(null);
   const [err, setErr] = useState<string | null>(null);

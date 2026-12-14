@@ -668,6 +668,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
             FROM public.gsfe_positions ps
             WHERE ps.contract_id = p_contract_id
         ), '[]'::jsonb),
+        -- everyone who ever sent an order here, traded or not
+        'participants', coalesce((
+            SELECT jsonb_agg(DISTINCT o.user_id)
+            FROM public.gsfe_orders o
+            WHERE o.contract_id = p_contract_id
+        ), '[]'::jsonb),
         'server_time', clock_timestamp()
     );
 $$;
