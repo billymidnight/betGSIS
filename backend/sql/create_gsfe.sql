@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS public.gsfe_contracts (
 );
 
 -- ─── 2. ORDERS (the book lives here: status = 'working') ────────────────────
+-- Synced trading clock. clock_ends_at is an absolute instant in DATABASE time:
+-- every client counts down to it, and the engine refuses orders after it.
+ALTER TABLE public.gsfe_contracts ADD COLUMN IF NOT EXISTS clock_started_at TIMESTAMPTZ;
+ALTER TABLE public.gsfe_contracts ADD COLUMN IF NOT EXISTS clock_ends_at    TIMESTAMPTZ;
+
 CREATE TABLE IF NOT EXISTS public.gsfe_orders (
     order_id        BIGSERIAL PRIMARY KEY,               -- monotonic => time priority
     contract_id     INTEGER NOT NULL REFERENCES public.gsfe_contracts(contract_id) ON DELETE CASCADE,
@@ -270,6 +275,10 @@ BEGIN
         END IF;
     ELSIF c.status <> 'open' THEN
         RAISE EXCEPTION 'GSFE: % is %, trading is not open', c.symbol, upper(c.status);
+    ELSIF c.clock_ends_at IS NOT NULL AND clock_timestamp() >= c.clock_ends_at THEN
+        -- Checked AFTER taking the book lock, so nothing queued behind the
+        -- bell can trade, even before gsfe_clock_tick flips the status.
+        RAISE EXCEPTION 'GSFE: % clock has ended, trading is HALTED', c.symbol;
     END IF;
 
     IF v_type = 'LMT' THEN
@@ -482,6 +491,11 @@ BEGIN
     SELECT * INTO c FROM public.gsfe_contracts WHERE contract_id = p_contract_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'GSFE: contract % not found', p_contract_id; END IF;
 
+    -- A clock that already ran out means HALTED, even if nobody flipped it yet.
+    IF c.status = 'open' AND c.clock_ends_at <= clock_timestamp() THEN
+        c.status := 'halted';
+    END IF;
+
     IF v_action = 'launch' AND c.status = 'pending' THEN
         v_new := 'open';
     ELSIF v_action = 'halt' AND c.status = 'open' THEN
@@ -501,11 +515,100 @@ BEGIN
     SET status     = v_new,
         opened_at  = CASE WHEN v_new = 'open' AND opened_at IS NULL THEN now() ELSE opened_at END,
         expired_at = CASE WHEN v_new = 'expired' THEN now() ELSE expired_at END,
+        clock_started_at = NULL,      -- any manual status change ends the clock
+        clock_ends_at    = NULL,
         seq        = seq + 1,
         updated_at = now()
     WHERE contract_id = p_contract_id;
 
     RETURN jsonb_build_object('contract_id', p_contract_id, 'status', v_new);
+END;
+$$;
+
+-- ── SYNCED CLOCK ────────────────────────────────────────────────────────────
+
+-- Database time in epoch milliseconds. Clients sample this to learn how far
+-- off their own clock is. Must stay VOLATILE (never cached).
+CREATE OR REPLACE FUNCTION public.gsfe_now()
+RETURNS DOUBLE PRECISION
+LANGUAGE sql VOLATILE SET search_path = public AS $$
+    SELECT (extract(epoch FROM clock_timestamp()) * 1000)::double precision;
+$$;
+
+-- Bookie: start a countdown. Opens trading if the book is PRE-OPEN or HALTED,
+-- in the same transaction, so everybody gets the full time.
+CREATE OR REPLACE FUNCTION public.gsfe_start_clock(p_contract_id INTEGER, p_seconds INTEGER)
+RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_uid UUID := public.gsfe_require_bookie();
+    c     public.gsfe_contracts%ROWTYPE;
+    v_t   TIMESTAMPTZ;
+BEGIN
+    IF p_seconds IS NULL OR p_seconds < 1 OR p_seconds > 86400 THEN
+        RAISE EXCEPTION 'GSFE: clock must be between 1 second and 24 hours';
+    END IF;
+    SELECT * INTO c FROM public.gsfe_contracts WHERE contract_id = p_contract_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'GSFE: contract % not found', p_contract_id; END IF;
+    IF c.status NOT IN ('pending', 'open', 'halted') THEN
+        RAISE EXCEPTION 'GSFE: cannot start a clock on a contract that is %', upper(c.status);
+    END IF;
+    v_t := clock_timestamp();          -- after the lock, not transaction start
+    IF c.status = 'open' AND c.clock_ends_at > v_t THEN
+        RAISE EXCEPTION 'GSFE: % already has a clock running. Stop it first', c.symbol;
+    END IF;
+
+    UPDATE public.gsfe_contracts
+    SET status           = 'open',
+        opened_at        = coalesce(opened_at, v_t),
+        clock_started_at = v_t,
+        clock_ends_at    = v_t + make_interval(secs => p_seconds),
+        seq              = seq + 1,
+        updated_at       = v_t
+    WHERE contract_id = p_contract_id
+    RETURNING * INTO c;
+
+    RETURN jsonb_build_object('status', c.status, 'clock_ends_at', c.clock_ends_at);
+END;
+$$;
+
+-- Bookie: call the clock off. Trading carries on with no time limit. If the
+-- clock had already run out, the book is halted and stays halted.
+CREATE OR REPLACE FUNCTION public.gsfe_stop_clock(p_contract_id INTEGER)
+RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_uid UUID := public.gsfe_require_bookie();
+    c     public.gsfe_contracts%ROWTYPE;
+BEGIN
+    SELECT * INTO c FROM public.gsfe_contracts WHERE contract_id = p_contract_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'GSFE: contract % not found', p_contract_id; END IF;
+    IF c.status <> 'open' OR c.clock_ends_at IS NULL OR c.clock_ends_at <= clock_timestamp() THEN
+        RAISE EXCEPTION 'GSFE: % has no clock running', c.symbol;
+    END IF;
+    UPDATE public.gsfe_contracts
+    SET clock_started_at = NULL, clock_ends_at = NULL, seq = seq + 1, updated_at = now()
+    WHERE contract_id = p_contract_id;
+    RETURN jsonb_build_object('status', c.status);
+END;
+$$;
+
+-- Anyone signed in: record the halt once the clock has run out. Every client
+-- calls this at zero; the first one flips the status, the rest are no-ops, and
+-- it can never halt early. clock_ends_at is kept so the UI can say why.
+CREATE OR REPLACE FUNCTION public.gsfe_clock_tick(p_contract_id INTEGER)
+RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_n INTEGER;
+BEGIN
+    IF auth.uid() IS NULL THEN RAISE EXCEPTION 'GSFE: not signed in'; END IF;
+    UPDATE public.gsfe_contracts
+    SET status = 'halted', seq = seq + 1, updated_at = now()
+    WHERE contract_id = p_contract_id AND status = 'open'
+      AND clock_ends_at <= clock_timestamp();
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    RETURN jsonb_build_object('halted', v_n > 0);
 END;
 $$;
 
@@ -820,6 +923,14 @@ REVOKE ALL ON FUNCTION public.gsfe_my_fills(INTEGER)            FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.gsfe_reduce_order(BIGINT, INTEGER) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.gsfe_pnl_history()                TO authenticated;
 GRANT EXECUTE ON FUNCTION public.gsfe_my_fills(INTEGER)            TO authenticated;
+REVOKE ALL ON FUNCTION public.gsfe_now()                        FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.gsfe_start_clock(INTEGER, INTEGER) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.gsfe_stop_clock(INTEGER)          FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.gsfe_clock_tick(INTEGER)          FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.gsfe_now()                        TO authenticated;
+GRANT EXECUTE ON FUNCTION public.gsfe_start_clock(INTEGER, INTEGER) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.gsfe_stop_clock(INTEGER)          TO authenticated;
+GRANT EXECUTE ON FUNCTION public.gsfe_clock_tick(INTEGER)          TO authenticated;
 
 
 -- ============================================================================

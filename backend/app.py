@@ -200,6 +200,10 @@ def create_app():
     from routes.cheltenham import cheltenham_bp
     app.register_blueprint(cheltenham_bp)
 
+    # GSFE helpers (AI voice for the trading clock)
+    from routes.gsfe import gsfe_bp
+    app.register_blueprint(gsfe_bp)
+
     from routes.fifa import fifa_bp
     app.register_blueprint(fifa_bp)
 

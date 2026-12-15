@@ -1078,6 +1078,15 @@ export async function chelDeleteAllSessions(): Promise<{ deleted: number }> {
   return r.data;
 }
 
+// AI voice clip for a GSFE clock warning (30 or 10 seconds left).
+export async function fetchGsfeClockVoice(contractId: number, secs: number): Promise<{ text: string; audio_b64: string; audio_mime: string }> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const r = await api.get(`/gsfe/clock-voice/${contractId}?at=${secs}`, {
+    headers: { Authorization: `Bearer ${session?.access_token ?? ''}` }, timeout: 60000,
+  });
+  return r.data;
+}
+
 export async function chelCommentary(field: HorseInField[]): Promise<{
   text: string; audio_b64: string; audio_mime: string;
 }> {

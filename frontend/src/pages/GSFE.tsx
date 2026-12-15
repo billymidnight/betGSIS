@@ -7,11 +7,13 @@ import { useAuthStore } from '../lib/state/authStore';
 import {
   BookPosition, BookSnapshot, GsfeContract, MyPositionRow, Trader,
   PREDICTION_SPEC, fmtMoney, fmtPx, gsfeBook, gsfeCreateContract, gsfeDeleteContract, gsfeListContracts, gsfeMyPositions,
-  gsfeSetStatus, gsfeSettle, gsfeTraders, ladderMeta, normContract, pnlDollars,
+  gsfeClockTick, gsfeServerNow, gsfeSetStatus, gsfeSettle, gsfeStartClock, gsfeStopClock, gsfeTraders, ladderMeta, normContract, pnlDollars,
 } from '../lib/gsfe';
+import { fmtClock, parseTs, startClockSync, whenClockEnds } from '../lib/gsfeClock';
 import OrderBookPanel, { Avatar, BookieAction, FlashKind, PanelLayout } from '../components/GSFE/OrderBookPanel';
 import PnlHistory from '../components/GSFE/PnlHistory';
-import { gsfeSoundOn, setGsfeSoundOn, soundAggress } from '../lib/gsfeSounds';
+import { gsfeAudio, gsfeAudioReady, onGsfeAudioChange, gsfeSoundOn, setGsfeSoundOn, soundAggress, soundLaunch } from '../lib/gsfeSounds';
+import { armClockVoice } from '../lib/gsfeVoice';
 import './GSFE.css';
 
 type SortMode = 'custom' | 'created' | 'name' | 'symbol' | 'status';
@@ -22,6 +24,9 @@ interface Layout {
   sort: SortMode;
   showSettled: boolean;
 }
+
+// Shown in the masthead so you can tell who is on the latest code.
+const GSFE_BUILD = 'v6 · clock';
 
 const DEFAULT_PANEL: PanelLayout = { w: 600, h: 610, collapsed: false, ts: false, pos: false, zoom: 6 };
 const DEFAULT_LAYOUT: Layout = { order: [], panels: {}, sort: 'created', showSettled: false };
@@ -140,12 +145,16 @@ export default function GSFE() {
           setContracts((cs) => cs.filter((c) => c.contract_id !== cid));
         } else if (payload.new) {
           const row = normContract(payload.new);
+          // Realtime can keep sending the old column list after a schema
+          // change. If the clock is missing, keep what we had and fetch the real row.
+          const noClock = !('clock_ends_at' in payload.new);
+          if (noClock) refreshContracts();
           setContracts((cs) => {
             const i = cs.findIndex((c) => c.contract_id === row.contract_id);
             if (i < 0) return [...cs, row];
             if (cs[i].seq > row.seq) return cs;
             const copy = cs.slice();
-            copy[i] = row;
+            copy[i] = noClock ? { ...row, clock_started_at: cs[i].clock_started_at, clock_ends_at: cs[i].clock_ends_at } : row;
             return copy;
           });
         }
@@ -153,14 +162,69 @@ export default function GSFE() {
       })
       .subscribe((status) => setRt(status));
     return () => { supabase.removeChannel(ch); };
-  }, [schedulePositions]);
+  }, [schedulePositions, refreshContracts]);
 
   // Safety net: fast polling if realtime is down, slow resync if it is up.
   useEffect(() => {
-    const ms = rt === 'SUBSCRIBED' ? 15000 : 2000;
+    const ms = rt === 'SUBSCRIBED' ? 5000 : 2000;
     const t = setInterval(() => { refreshContracts(); refreshPositions(); }, ms);
     return () => clearInterval(t);
   }, [rt, refreshContracts, refreshPositions]);
+
+  // ── synced clocks: shared time base, and recording the halt at zero ──
+  useEffect(() => startClockSync(gsfeServerNow), []);
+  const clockKey = contracts
+    .filter((c) => c.status === 'open' && c.clock_ends_at)
+    .map((c) => `${c.contract_id}|${c.clock_ends_at}`).join(',');
+  useEffect(() => {
+    if (!clockKey) return;
+    const stops = clockKey.split(',').map((k) => {
+      const [cid, ends] = k.split('|');
+      return whenClockEnds(parseTs(ends) ?? 0, async () => { await gsfeClockTick(Number(cid)); await refreshContracts(); });
+    });
+    return () => stops.forEach((stop) => stop());
+  }, [clockKey, refreshContracts]);
+
+  // AI voice at 30 seconds left, played at the same instant for everyone.
+  const voiceKey = contracts
+    .filter((c) => c.status === 'open' && c.clock_ends_at && c.clock_started_at)
+    .map((c) => `${c.contract_id}|${c.clock_started_at}|${c.clock_ends_at}`).join(',');
+  const contractsRef = useRef(contracts);
+  contractsRef.current = contracts;
+  useEffect(() => {
+    if (!voiceKey) return;
+    const stops = voiceKey.split(',').map((k) => {
+      const [cid, started, ends] = k.split('|');
+      const name = contractsRef.current.find((c) => c.contract_id === Number(cid))?.name || 'this market';
+      return armClockVoice(Number(cid), name, parseTs(started) ?? 0, parseTs(ends) ?? 0);
+    });
+    return () => stops.forEach((stop) => stop());
+  }, [voiceKey]);
+
+  // Opening bell for everyone the first time a market goes live.
+  const lastStatus = useRef<Record<number, string>>({});
+  useEffect(() => {
+    for (const c of contracts) {
+      if (lastStatus.current[c.contract_id] === 'pending' && c.status === 'open') {
+        soundLaunch();
+        flash(`${c.symbol} IS LIVE · trading open`, 'ok');
+      }
+      lastStatus.current[c.contract_id] = c.status;
+    }
+  }, [contracts, flash]);
+
+  // Browsers keep audio locked until the first click or key press on the page.
+  // Until then the masthead shows a button asking for that click.
+  const [audioReady, setAudioReady] = useState(gsfeAudioReady);
+  useEffect(() => {
+    const sync = () => setAudioReady(gsfeAudioReady());
+    const unlock = () => { gsfeAudio()?.resume().then(sync, sync); };
+    const off = onGsfeAudioChange(sync);
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    sync();
+    return () => { off(); window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); };
+  }, []);
 
   // ── ordering ──
   const visible = useMemo(() => {
@@ -295,6 +359,17 @@ export default function GSFE() {
     }
   }, [flash, refreshContracts]);
 
+  const onClock = useCallback(async (c: GsfeContract, seconds: number | null) => {
+    try {
+      if (seconds === null) await gsfeStopClock(c.contract_id);
+      else await gsfeStartClock(c.contract_id, seconds);
+      flash(`${c.symbol} · ${seconds === null ? 'clock stopped, trading still open' : `clock started · ${fmtClock(seconds)}`}`, 'ok');
+    } catch (e: any) {
+      flash(`${c.symbol} · ${e?.message || 'clock failed'}`, 'err');
+    }
+    await refreshContracts();
+  }, [flash, refreshContracts]);
+
   const onBookie = useCallback((action: BookieAction, c: GsfeContract, _snap: BookSnapshot | null) => {
     if (action === 'expire') {
       setConfirm({
@@ -356,6 +431,10 @@ export default function GSFE() {
           </div>
         </div>
         <div className="gsfe-mast-tools">
+          <span className="gsfe-build" title="If two screens show different versions, the older one needs a refresh">{GSFE_BUILD}</span>
+          {soundOn && !audioReady && (
+            <button className="gsfe-unmute" onClick={() => gsfeAudio()?.resume()}>🔈 CLICK TO TURN ON SOUND</button>
+          )}
           <span className={`gsfe-feed ${rtLive ? 'live' : 'poll'}`} title={rtLive ? 'Realtime push connected' : `Realtime: ${rt}. Polling every 2s`}>
             <i />{rtLive ? 'LIVE FEED' : 'POLLING'}
           </span>
@@ -486,6 +565,7 @@ export default function GSFE() {
               myPosFallback={posByContract[c.contract_id]}
               onLayout={onLayout}
               onFlash={flash}
+              onClock={onClock}
               onBookie={onBookie}
               onDragStartPanel={onDragStartPanel}
               onDropPanel={onDropPanel}

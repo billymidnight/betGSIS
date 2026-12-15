@@ -5,6 +5,8 @@ import {
   TapeFill, BookOrder, BookPosition, BookSnapshot, GsfeContract, MyPositionRow, OrderType, PlaceResult, PxView, Side, Trader,
   fmtMoney, fmtPrediction, fmtPx, fmtTime, fmtUsdShort, isPrediction, gsfeBook, gsfeCancel, gsfePlaceOrder, gsfeReduceOrder, hueFor, idxToPrice, ladderMeta, predictionStake, priceToIdx,
 } from '../../lib/gsfe';
+import { parseTs, serverNowMs, useClockDone } from '../../lib/gsfeClock';
+import { ClockBar, ClockControls } from './ClockBar';
 import { soundAggress, soundRestingHit } from '../../lib/gsfeSounds';
 
 export interface PanelLayout {
@@ -16,7 +18,7 @@ export interface PanelLayout {
   posUsd?: boolean;  // prediction positions: $ at stake column, default on
   posOdds?: boolean; // prediction positions: American odds column, default on
   tsMine?: boolean; // T&S filter: only trades I was in
-  usd?: boolean;    // prediction markets: B_LIQ / A_LIQ dollar columns, default on
+  ammo?: boolean;   // left ammo panel, default on
   pxView?: PxView;  // prediction markets: cents / American / decimal odds
   zoom: number;     // px per lot in the Resting column
 }
@@ -34,6 +36,7 @@ interface Props {
   myPosFallback?: MyPositionRow;
   onLayout: (id: number, patch: Partial<PanelLayout>) => void;
   onFlash: (msg: string, kind?: FlashKind) => void;
+  onClock: (c: GsfeContract, seconds: number | null) => Promise<void>;
   onBookie: (action: BookieAction, contract: GsfeContract, snap: BookSnapshot | null) => void;
   onDragStartPanel: (id: number) => void;
   onDropPanel: (targetId: number) => void;
@@ -44,6 +47,8 @@ const ROW_H = 22;
 const PX_VIEWS: [PxView, string][] = [['cents', '¢'], ['american', 'AMERICAN'], ['decimal', 'DECIMAL']];
 const CLIPS = [1, 2, 5, 10, 25, 50];
 const TAPE_W = 268;
+const MIN_W = 340;
+const MIN_H = 260;
 const POS_W = 290;
 const POS_USD_W = 62;
 const POS_ODDS_W = 58;
@@ -85,7 +90,7 @@ export function Avatar({ uid, traders, size = 16 }: { uid: string; traders: Reco
 function OrderBookPanel(props: Props) {
   const {
     contract, traders, meId, meName, isBookie, layout, myPosFallback,
-    onLayout, onFlash, onBookie, onDragStartPanel, onDropPanel,
+    onLayout, onFlash, onClock, onBookie, onDragStartPanel, onDropPanel,
   } = props;
   const z = props.uiScale || 1;
   const id = contract.contract_id;
@@ -159,12 +164,24 @@ function OrderBookPanel(props: Props) {
   const [qtyOverride, setQtyOverride] = useState<Record<number, number>>({});   // optimistic reduces
   const ghostSeq = useRef(0);
 
-  // Freshest contract row (realtime row vs snapshot row, whichever is newer).
-  const c: GsfeContract = snap && snap.contract && snap.contract.seq > contract.seq ? snap.contract : contract;
+  // Freshest contract row. On a tie the snapshot wins: it is read straight from
+  // the table, while a realtime row can be missing newly added columns (clock).
+  const raw: GsfeContract = snap && snap.contract && snap.contract.seq >= contract.seq ? snap.contract : contract;
+  // Synced clock: at zero the book is halted here immediately. The server
+  // already refuses orders from that instant; its status row follows.
+  const clockEnds = parseTs(raw.clock_ends_at);
+  const clockDone = useClockDone(raw.status === 'open' ? clockEnds : null);
+  const c = useMemo<GsfeContract>(() => (clockDone ? { ...raw, status: 'halted' } : raw), [raw, clockDone]);
+  const clockRunning = c.status === 'open' && clockEnds !== null;
+  const clockEnded = c.status === 'halted' && clockEnds !== null;
   const { rungs, dec } = useMemo(() => ladderMeta(c), [c.min_price, c.max_price, c.tick_size]);
   const prediction = isPrediction(c);
   const pxView: PxView = layout.pxView ?? 'cents';
-  const showUsd = prediction && layout.usd !== false;
+  const showLiq = prediction;     // B_LIQ / A_LIQ dollar columns
+  const showAmmo = layout.ammo !== false;
+  const ladderCols = showLiq
+    ? '42px 54px 58px 66px 58px 54px minmax(40px, 1fr)'
+    : '42px 58px 66px 58px minmax(40px, 1fr)';
   // Dollars resting at a level: qty x cents.
   const liq = (qty: number | undefined, price: number) => (qty ? fmtUsdShort((qty * price) / 100) : '');
   // What whoever trades against this size puts up, and what they stand to win.
@@ -467,22 +484,42 @@ function OrderBookPanel(props: Props) {
   const [showInfo, setShowInfo] = useState(false);
 
   // ── resize handle ──
-  const onResizeDown = (e: React.PointerEvent) => {
+  // Resize from the right edge, bottom edge or corner. The panel is sized
+  // directly while dragging (no React work per pixel) and saved on release.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const startResize = (edge: 'x' | 'y' | 'xy') => (e: React.PointerEvent) => {
+    const el = panelRef.current;
+    if (!el || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    const sx = e.clientX, sy = e.clientY, sw = layout.w, sh = layout.h;
+    const handle = e.currentTarget as HTMLElement;
+    const px = (node: Element, k: 'width' | 'height') => parseFloat(getComputedStyle(node)[k]);
+    // Start from the size on screen, which can be smaller than the saved one.
+    const sx = e.clientX, sy = e.clientY, sw = px(el, 'width'), sh = px(el, 'height');
+    const maxW = el.parentElement ? Math.max(MIN_W, px(el.parentElement, 'width')) : 2600;
+    let w = sw, h = sh, raf = 0;
+    const paint = () => {
+      raf = 0;
+      if (edge !== 'y') el.style.width = `${w}px`;
+      if (edge !== 'x') el.style.height = `${h}px`;
+    };
     const move = (ev: PointerEvent) => {
-      onLayout(id, {
-        w: Math.round(clamp(sw + (ev.clientX - sx) / z, 380, 2600)),
-        h: Math.round(clamp(sh + (ev.clientY - sy) / z, 280, 2400)),
-      });
+      if (edge !== 'y') w = Math.round(clamp(sw + (ev.clientX - sx) / z, MIN_W, maxW));
+      if (edge !== 'x') h = Math.round(clamp(sh + (ev.clientY - sy) / z, MIN_H, 2400));
+      if (!raf) raf = requestAnimationFrame(paint);
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
+    const done = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('lostpointercapture', done);
+      if (raf) cancelAnimationFrame(raf);
+      paint();
+      el.classList.remove('resizing');
+      if (w !== sw || h !== sh) onLayout(id, edge === 'x' ? { w } : edge === 'y' ? { h } : { w, h });
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    el.classList.add('resizing');
+    handle.setPointerCapture(e.pointerId);      // keeps tracking outside the window
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('lostpointercapture', done);
   };
 
   // ── drag reorder ──
@@ -515,6 +552,7 @@ function OrderBookPanel(props: Props) {
 
   return (
     <div
+      ref={panelRef}
       className={`gx-panel status-${c.status} ${layout.collapsed ? 'collapsed' : ''} ${dropHover ? 'drop-hover' : ''}`}
       style={{ width: layout.w, height: layout.collapsed ? undefined : layout.h }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('text/gsfe-panel')) { e.preventDefault(); setDropHover(true); } }}
@@ -569,6 +607,9 @@ function OrderBookPanel(props: Props) {
             <span>Tick value</span><b>${c.tick_value} / tick / lot</b>
             <span>Rungs</span><b>{rungs}</b>
             <span>Listed by</span><b>{creator}</b>
+            <span>Clock</span><b className="gx-diag" title="What this screen received for the clock">{
+              `${raw.clock_ends_at ?? 'none'} · ${c.status}${'clock_ends_at' in raw ? '' : ' · NO CLOCK FIELD'}${serverNowMs() === null ? ' · not synced' : ''}`
+            }</b>
             {c.settlement_price !== null && (<><span>Settled</span><b>{fmtPx(c.settlement_price, dec)}</b></>)}
           </div>
           <div className="gx-info-foot">Financially settled · price-time FIFO · zero fees</div>
@@ -586,8 +627,15 @@ function OrderBookPanel(props: Props) {
           )}
           {c.status === 'expired' && <button className="gx-bk gold" onClick={() => onBookie('settle', c, snap)}>⚖ ENTER SETTLEMENT</button>}
           {c.status === 'settled' && <span className="gx-bk-note">Final settlement {c.settlement_price !== null ? fmtPx(c.settlement_price, dec) : ''} · posted to bets</span>}
+          {(c.status === 'pending' || c.status === 'open' || c.status === 'halted') && (
+            <ClockControls status={c.status} running={clockRunning} onClock={(s) => onClock(c, s)} />
+          )}
           <button className="gx-bk delete" onClick={() => onBookie('delete', c, snap)} title="Delete contract, positions and PnL">🗑 DELETE</button>
         </div>
+      )}
+
+      {(clockRunning || clockEnded) && clockEnds !== null && (
+        <ClockBar startedMs={parseTs(raw.clock_started_at) ?? clockEnds} endsMs={clockEnds} ended={clockEnded} />
       )}
 
       {layout.collapsed ? (
@@ -601,7 +649,8 @@ function OrderBookPanel(props: Props) {
         <>
           <div className="gx-body">
             {/* ── ammo kit ── */}
-            <div className="gx-ammo">
+            {showAmmo ? <div className="gx-ammo">
+              <button className="gx-fold" title="Hide this panel (more room for the ladder)" aria-label="Hide ammo panel" onClick={() => onLayout(id, { ammo: false })}>‹</button>
               <div className={`gx-pos ${posClass}`}>
                 <div className="gx-pos-k">Pos</div>
                 <div className="gx-pos-v">{posNet > 0 ? `+${posNet}` : posNet}</div>
@@ -660,28 +709,36 @@ function OrderBookPanel(props: Props) {
                 <div className="gx-rpnl-k">{c.status === 'settled' ? 'Final PnL' : 'Realized PnL'}</div>
                 <div className="gx-rpnl-v">{fmtMoney(realized)}</div>
               </div>
-            </div>
+            </div> : (
+              <button className="gx-unfold" title="Show the ammo panel" aria-label="Show ammo panel" onClick={() => onLayout(id, { ammo: true })}>›</button>
+            )}
 
             {/* ── ladder ── */}
-            <div className={`gx-ladder-wrap ${mode === 'MKT' ? 'mkt-mode' : ''} ${canTrade ? '' : 'locked'} ${showUsd ? 'usd' : ''}`}>
+            <div className={`gx-ladder-wrap ${mode === 'MKT' ? 'mkt-mode' : ''} ${canTrade ? '' : 'locked'}`} style={{ '--gx-cols': ladderCols } as React.CSSProperties}>
               {prediction && (
-                <div className="gx-pxview">
-                  <span title="Pays $1.00 per lot if it settles at 100, $0 at 0. Odds shown are for buying YES.">PREDICTION</span>
-                  <span className="gx-tape-filter">
-                    <button className={showUsd ? 'on' : ''} title="Show the B_LIQ and A_LIQ columns: dollars (qty × price) resting at each level" onClick={() => onLayout(id, { usd: !showUsd })}>$ LIQ</button>
-                  </span>
-                  <span className="gx-tape-filter">
+                <div className="gx-bar">
+                  <span className="gx-tape-filter" title="Show prices as cents or odds for buying YES">
                     {PX_VIEWS.map(([v, label]) => (
                       <button key={v} className={pxView === v ? 'on' : ''} onClick={() => onLayout(id, { pxView: v })}>{label}</button>
                     ))}
                   </span>
                 </div>
               )}
+              {/* with the ammo panel hidden, keep what your clicks will do in sight */}
+              {!showAmmo && (
+                <div className="gx-ammo-mini">
+                  <span title="Left-click size">L <b>{leftQty}</b></span>
+                  <span title="Right-click size">R <b>{rightQty}</b></span>
+                  <button className={mode === 'MKT' ? 'mkt' : ''} title="Switch order type" onClick={() => setMode(mode === 'LMT' ? 'MKT' : 'LMT')}>{mode}</button>
+                  <span className={`gx-mini-pos ${posClass}`}>POS <b>{posNet > 0 ? `+${posNet}` : posNet}</b></span>
+                  <span>RLZD <b className={realized > 0 ? 'pos' : realized < 0 ? 'neg' : ''}>{fmtMoney(realized)}</b></span>
+                </div>
+              )}
               <div className="gx-lhead">
                 <span>Wrk</span>
-                {showUsd && <span title="Dollars resting on the bid: qty × price">B_LIQ</span>}
+                {showLiq && <span title="Dollars resting on the bid: qty × price">B_LIQ</span>}
                 <span>Bids</span><span>Price</span><span>Asks</span>
-                {showUsd && <span title="Dollars resting on the ask: qty × price">A_LIQ</span>}
+                {showLiq && <span title="Dollars resting on the ask: qty × price">A_LIQ</span>}
                 <span className="gx-lhead-rest">Resting <em>ctrl+scroll zoom</em></span>
               </div>
               <div
@@ -711,7 +768,7 @@ function OrderBookPanel(props: Props) {
                       >
                         {L?.my ? <span className={`gx-wrk-box ${L.mySide === 'B' ? 'b' : 's'}`}>{L.my}</span> : null}
                       </div>
-                      {showUsd && <div className="gx-c gx-liq b" title={sizeTip(L?.bid, price, 'S')}>{liq(L?.bid, price)}</div>}
+                      {showLiq && <div className="gx-c gx-liq b" title={sizeTip(L?.bid, price, 'S')}>{liq(L?.bid, price)}</div>}
                       <div
                         className={`gx-c gx-bid ${L?.bid ? 'on' : ''}`}
                         title={sizeTip(L?.bid, price, 'S')}
@@ -729,7 +786,7 @@ function OrderBookPanel(props: Props) {
                         onClick={() => send('S', 'L', i)}
                         onContextMenu={(e) => { e.preventDefault(); send('S', 'R', i); }}
                       >{L?.ask || ''}</div>
-                      {showUsd && <div className="gx-c gx-liq a" title={sizeTip(L?.ask, price, 'B')}>{liq(L?.ask, price)}</div>}
+                      {showLiq && <div className="gx-c gx-liq a" title={sizeTip(L?.ask, price, 'B')}>{liq(L?.ask, price)}</div>}
                       <div className="gx-c gx-rest">
                         {L?.q.map((o) => (
                           <span
@@ -758,7 +815,7 @@ function OrderBookPanel(props: Props) {
               {!canTrade && (
                 <div className={`gx-lock-banner s-${c.status}`}>
                   {c.status === 'pending' && 'PRE-OPEN · waiting for the bookie to launch'}
-                  {c.status === 'halted' && 'TRADING HALTED · you can still cancel resting orders'}
+                  {c.status === 'halted' && `${clockEnded ? 'CLOCK ENDED' : 'TRADING HALTED'} · you can still cancel resting orders`}
                   {c.status === 'expired' && 'EXPIRED · book frozen · awaiting settlement'}
                   {c.status === 'settled' && `SETTLED @ ${c.settlement_price !== null ? fmtPx(c.settlement_price, dec) : '—'}`}
                 </div>
@@ -883,7 +940,9 @@ function OrderBookPanel(props: Props) {
             )}
             <span className="gx-foot-mode">{mode}</span>
           </div>
-          <div className="gx-resize" onPointerDown={onResizeDown} title="Drag to resize" />
+          <div className="gx-edge x" onPointerDown={startResize('x')} title="Drag to widen" />
+          <div className="gx-edge y" onPointerDown={startResize('y')} title="Drag to make taller" />
+          <div className="gx-resize" onPointerDown={startResize('xy')} title="Drag to resize" />
         </>
       )}
 

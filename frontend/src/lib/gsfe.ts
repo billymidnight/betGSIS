@@ -28,6 +28,8 @@ export interface GsfeContract {
   opened_at: string | null;
   expired_at: string | null;
   settled_at: string | null;
+  clock_started_at: string | null;   // synced countdown, database time
+  clock_ends_at: string | null;
 }
 
 export interface BookOrder {
@@ -118,6 +120,8 @@ export function normContract(c: any): GsfeContract {
     last_qty: nOrNull(c.last_qty),
     seq: n(c.seq) || 0,
     description: c.description || '',
+    clock_started_at: c.clock_started_at ?? null,
+    clock_ends_at: c.clock_ends_at ?? null,
   };
 }
 
@@ -245,6 +249,26 @@ export async function gsfeCreateContract(args: {
 
 export async function gsfeSetStatus(contractId: number, action: 'launch' | 'halt' | 'resume' | 'expire') {
   return rpc<{ status: GsfeStatus }>('gsfe_set_status', { p_contract_id: contractId, p_action: action });
+}
+
+// ── synced clock ────────────────────────────────────────────────────────────
+// Bare call (no session pre-check) so the measured round trip stays tight.
+export async function gsfeServerNow(): Promise<number> {
+  const { data, error } = await supabase.rpc('gsfe_now');
+  if (error) throw cleanError(error);
+  return Number(data);
+}
+
+export async function gsfeStartClock(contractId: number, seconds: number) {
+  return rpc<{ status: GsfeStatus; clock_ends_at: string }>('gsfe_start_clock', { p_contract_id: contractId, p_seconds: seconds });
+}
+
+export async function gsfeStopClock(contractId: number) {
+  return rpc<{ status: GsfeStatus }>('gsfe_stop_clock', { p_contract_id: contractId });
+}
+
+export async function gsfeClockTick(contractId: number) {
+  return rpc<{ halted: boolean }>('gsfe_clock_tick', { p_contract_id: contractId });
 }
 
 export async function gsfeSettle(contractId: number, price: number) {
