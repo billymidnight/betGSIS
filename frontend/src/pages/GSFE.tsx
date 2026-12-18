@@ -9,10 +9,10 @@ import {
   PREDICTION_SPEC, fmtMoney, fmtPx, gsfeBook, gsfeCreateContract, gsfeDeleteContract, gsfeListContracts, gsfeMyPositions,
   gsfeClockTick, gsfeServerNow, gsfeSetStatus, gsfeSettle, gsfeStartClock, gsfeStopClock, gsfeTraders, ladderMeta, normContract, pnlDollars,
 } from '../lib/gsfe';
-import { fmtClock, parseTs, startClockSync, whenClockEnds } from '../lib/gsfeClock';
+import { atRemaining, fmtClock, parseTs, startClockSync, whenClockEnds } from '../lib/gsfeClock';
 import OrderBookPanel, { Avatar, BookieAction, FlashKind, PanelLayout } from '../components/GSFE/OrderBookPanel';
 import PnlHistory from '../components/GSFE/PnlHistory';
-import { gsfeAudio, gsfeAudioReady, onGsfeAudioChange, gsfeSoundOn, setGsfeSoundOn, soundAggress, soundLaunch } from '../lib/gsfeSounds';
+import { gsfeAudio, gsfeAudioReady, onGsfeAudioChange, gsfeSoundOn, setGsfeSoundOn, soundAggress, soundHaltBell, soundLaunch } from '../lib/gsfeSounds';
 import { armClockVoice } from '../lib/gsfeVoice';
 import './GSFE.css';
 
@@ -176,11 +176,19 @@ export default function GSFE() {
   const clockKey = contracts
     .filter((c) => c.status === 'open' && c.clock_ends_at)
     .map((c) => `${c.contract_id}|${c.clock_ends_at}`).join(',');
+  // Clocks whose closing bell already rang here, so the status change that
+  // follows doesn't ring it a second time.
+  const belled = useRef(new Set<string>());
   useEffect(() => {
     if (!clockKey) return;
-    const stops = clockKey.split(',').map((k) => {
+    const stops = clockKey.split(',').flatMap((k) => {
       const [cid, ends] = k.split('|');
-      return whenClockEnds(parseTs(ends) ?? 0, async () => { await gsfeClockTick(Number(cid)); await refreshContracts(); });
+      const endsMs = parseTs(ends) ?? 0;
+      return [
+        whenClockEnds(endsMs, async () => { await gsfeClockTick(Number(cid)); await refreshContracts(); }),
+        // ring on the synced zero, the same instant on every screen
+        atRemaining(endsMs, 0, () => { belled.current.add(`${cid}|${ends}`); soundHaltBell(); }),
+      ];
     });
     return () => stops.forEach((stop) => stop());
   }, [clockKey, refreshContracts]);
@@ -201,13 +209,17 @@ export default function GSFE() {
     return () => stops.forEach((stop) => stop());
   }, [voiceKey]);
 
-  // Opening bell for everyone the first time a market goes live.
+  // Opening bell the first time a market goes live; closing bell on any halt.
   const lastStatus = useRef<Record<number, string>>({});
   useEffect(() => {
     for (const c of contracts) {
-      if (lastStatus.current[c.contract_id] === 'pending' && c.status === 'open') {
+      const was = lastStatus.current[c.contract_id];
+      if (was === 'pending' && c.status === 'open') {
         soundLaunch();
         flash(`${c.symbol} IS LIVE · trading open`, 'ok');
+      }
+      if (was === 'open' && c.status === 'halted' && !belled.current.has(`${c.contract_id}|${c.clock_ends_at}`)) {
+        soundHaltBell();      // a manual halt (a clock halt already rang at zero)
       }
       lastStatus.current[c.contract_id] = c.status;
     }

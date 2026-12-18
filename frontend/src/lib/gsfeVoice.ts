@@ -7,8 +7,8 @@ import { atRemaining } from './gsfeClock';
 import { gsfeAudio, gsfeSoundOn } from './gsfeSounds';
 
 const WARNINGS = [
-  { secs: 30, words: 'Thirty seconds' },
-  { secs: 10, words: 'Ten seconds' },
+  { secs: 30, say: (name: string) => `Thirty seconds left on ${name}` },
+  { secs: 10, say: () => 'Ten seconds!' },
 ];
 const LEAD_MS = 5000;   // only warn if the clock was started at least 5s before it
 
@@ -20,7 +20,7 @@ function speak(text: string) {
   } catch { /* no voice available */ }
 }
 
-function armOne(contractId: number, name: string, endsMs: number, secs: number, words: string): () => void {
+function armOne(contractId: number, endsMs: number, secs: number, words: string): () => void {
   let stopped = false;
   let clip: AudioBuffer | null = null;
   let source: AudioBufferSourceNode | null = null;
@@ -43,7 +43,7 @@ function armOne(contractId: number, name: string, endsMs: number, secs: number, 
       source.connect(ctx.destination);
       source.start();
     } else {
-      speak(`${words} left on ${name}!`);
+      speak(words);
     }
   });
 
@@ -57,6 +57,6 @@ function armOne(contractId: number, name: string, endsMs: number, secs: number, 
 export function armClockVoice(contractId: number, name: string, startedMs: number, endsMs: number): () => void {
   const stops = WARNINGS
     .filter((w) => endsMs - startedMs >= w.secs * 1000 + LEAD_MS)
-    .map((w) => armOne(contractId, name, endsMs, w.secs, w.words));
+    .map((w) => armOne(contractId, endsMs, w.secs, w.say(name)));
   return () => stops.forEach((stop) => stop());
 }

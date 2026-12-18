@@ -98,6 +98,37 @@ export function soundRestingHit(mySide: 'B' | 'S') {
   noise(c, t + 0.05, 0.7, 0.09, 'lowpass', 1100 * k, 120);
 }
 
+// Closing bell: an electric exchange bell ringing for about two seconds,
+// a hammer rattling a metal gong 20 times a second, then ringing out.
+export function soundHaltBell() {
+  if (!gsfeSoundOn()) return;
+  const c = ac(); if (!c) return;
+  const t = c.currentTime, ring = 2.1, tail = 1.2;
+  const out = c.createGain();
+  out.gain.setValueAtTime(0.0001, t);
+  out.gain.exponentialRampToValueAtTime(0.22, t + 0.02);
+  out.gain.setValueAtTime(0.22, t + ring);
+  out.gain.exponentialRampToValueAtTime(0.0001, t + ring + tail);
+  // the hammer: switches the bell on and off ~20 times a second
+  const strike = c.createGain();
+  strike.gain.value = 0.55;
+  const lfo = c.createOscillator(), depth = c.createGain();
+  lfo.type = 'square'; lfo.frequency.value = 20;
+  depth.gain.setValueAtTime(0.45, t);
+  depth.gain.setValueAtTime(0.45, t + ring);
+  depth.gain.linearRampToValueAtTime(0, t + ring + 0.05);
+  lfo.connect(depth).connect(strike.gain);
+  strike.connect(out).connect(c.destination);
+  // inharmonic partials give the metallic gong colour
+  for (const [f, v] of [[1046, 0.5], [1572, 0.32], [2214, 0.2], [2930, 0.12], [3850, 0.06]] as const) {
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = 'sine'; o.frequency.value = f; g.gain.value = v;
+    o.connect(g).connect(strike);
+    o.start(t); o.stop(t + ring + tail + 0.05);
+  }
+  lfo.start(t); lfo.stop(t + ring + tail + 0.05);
+}
+
 // Opening bell: three strikes of a brass bell.
 export function soundLaunch() {
   if (!gsfeSoundOn()) return;

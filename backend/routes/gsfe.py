@@ -17,17 +17,8 @@ from supabase_client import get_admin_client, get_user_from_access_token
 gsfe_bp = Blueprint('gsfe', __name__, url_prefix='/api/gsfe')
 
 LINES = {
-    30: [
-        'Thirty seconds left on {name}! Get your orders in!',
-        'Thirty seconds to the bell on {name}! Last chance to trade!',
-        'This is your thirty second warning on {name}! Trading halts at the bell!',
-        'Thirty seconds remaining, {name}! Final bids and offers, please!',
-    ],
-    10: [
-        'Ten seconds! Ten seconds left on {name}!',
-        'Ten seconds to the bell on {name}! Final orders now!',
-        'Ten seconds remaining on {name}! Here comes the bell!',
-    ],
+    30: ['Thirty seconds left on {name}.'],
+    10: ['Ten seconds!'],        # short and snappy
 }
 
 # One clip per clock, shared by every listener, so OpenAI is called once per
